@@ -85,6 +85,23 @@ Removing a workset never removes source files.
 
 Worksets remember pages and optional inputs, not recipe edits. Use **Save** in Builder to keep your recipe.
 
+## WinUI 3 preview
+
+The optional WinUI 3 interface uses a local Rust engine. It stores its own settings
+and Worksets under `%LOCALAPPDATA%\Rusty\Recipes.WinUI`. The release downloads
+still use the original interface; some features and shortcuts differ.
+
+From the repository root, with the .NET 10 SDK, Windows App Runtime 2, stable Rust
+for MSVC, Visual C++ tools and the Windows SDK:
+
+```powershell
+dotnet build .\winui\RustyRecipes.csproj -c Release -r win-x64
+cargo test --locked --release --manifest-path .\winui\engine\Cargo.toml
+```
+
+Open `RustyRecipes.exe` in the build output. Keep `rusty-recipes-engine.exe` and
+the other output files beside it. Press **Ctrl+Alt+J** for Worksets and help.
+
 ## Build on Windows
 
 Use current stable Rust with the MSVC toolchain, Visual Studio C++ Build Tools, the Windows SDK (including `rc.exe`) and PowerShell. Install the Rust target and corresponding MSVC libraries for your chosen architecture. The release script checks formatting, tests and Clippy, builds with the static CRT and creates the portable ZIP under `dist`.
