@@ -1,0 +1,24 @@
+[package]
+name = "rusty-recipes-engine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+flate2 = "1.1"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
+image-webp = "0.2"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+time = "0.3"
+windows = { version = "0.61", features = [
+    "Data_Pdf", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams",
+    "Win32_System_WinRT",
+] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
