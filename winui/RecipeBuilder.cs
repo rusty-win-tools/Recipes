@@ -21,14 +21,17 @@ public sealed partial class MainWindow
     private bool libraryBlocked;
     private readonly StackPanel copyForm = new() { Visibility = Visibility.Collapsed, Spacing = 8 };
     private readonly TextBlock validation = Text("");
-    private readonly ListView stepList = new() { Height = 265 };
-    private readonly StackPanel stepEditor = new() { Spacing = 9 };
+    private readonly ListView stepList = new() { MaxHeight = 300 };
+    private readonly StackPanel stepRows = new() { Spacing = 8 };
+    private readonly Border stepSettings = new() { VerticalAlignment = VerticalAlignment.Top };
     private readonly List<TextBlock> stepNotes = [];
     private readonly ComboBox choices = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly DispatcherTimer validateLater = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private readonly StackPanel starters = new() { Spacing = 12 };
     private readonly TextBox savedFilter = new() { PlaceholderText = "Find a saved recipe" };
-    private readonly ListView savedList = new() { Height = 190 };
+    private readonly ListView savedList = new() { MaxHeight = 240 };
+    private readonly StackPanel savedRows = new() { Spacing = 8 };
+    private readonly Border savedEmpty = new();
     private readonly TextBlock savedHint = Text("");
     private JsonElement[] templates = [], tools = [], book = [], visibleBook = [];
     private JsonElement blank;
@@ -71,19 +74,26 @@ public sealed partial class MainWindow
             validateLater.Stop();
             await GuardAsync(async () => { await CheckRecipe(); });
         };
-        copyForm.Children.Add(Pair(copyName, Toolbar(ActionButton("Save copy", () => SaveRecipe(true)),
-            Local("Cancel", () => copyForm.Visibility = Visibility.Collapsed))));
-        var save = Toolbar(ActionButton("Save", () => SaveRecipe(false)), ActionButton("Save a copy", BeginSaveCopy));
-        var edit = Card(Stack(Heading("Processing order"), Pair(choices, ActionButton("Add step", () => EditSteps(null))),
-            Hint("Drag steps to reorder, or use Ctrl+Up and Ctrl+Down."), stepList,
-            Toolbar(ActionButton("Up", () => EditSteps(-1)), ActionButton("Down", () => EditSteps(1)),
-                ActionButton("Remove", () => EditSteps(0))), Toolbar(undoEdit, redoEdit)));
-        return RecipePage(
-            Card(Stack(Pair(recipeName, save), copyForm, validation,
-                Toolbar(ActionButton("New recipe", () => ReplaceRecipe(blank, false)), Local("Library", () => GoTo(4)),
-                    ActionButton("Add files", PickFiles), Local("Files", () => GoTo(1)), PreviewButton()),
-                Pair(builderFiles, resumePreview))),
-            Panes(edit, Card(stepEditor)));
+        ToolTipService.SetToolTip(undoEdit, "Undo recipe edit (Ctrl+Z)");
+        ToolTipService.SetToolTip(redoEdit, "Redo recipe edit (Ctrl+Y)");
+        copyForm.Children.Add(copyName);
+        copyForm.Children.Add(RustyUi.Toolbar(ActionButton("Save copy", () => SaveRecipe(true)),
+            Local("Cancel", () => copyForm.Visibility = Visibility.Collapsed)));
+        var draft = Card(Stack(recipeName,
+            RustyUi.Toolbar(ActionButton("Save", () => SaveRecipe(false)), ActionButton("Save a copy", BeginSaveCopy),
+                ActionButton("New recipe", () => ReplaceRecipe(blank, false)), Local("Library", () => GoTo(4))),
+            copyForm, validation));
+        var queue = Card(Stack(Heading("Input queue"), builderFiles,
+            RustyUi.Toolbar(ActionButton("Add files", PickFiles), Local("Files", () => GoTo(1)), PreviewButton(), resumePreview)));
+        stepRows.Children.Add(Hint("Drag a step or press Ctrl+Up / Ctrl+Down to change the order."));
+        stepRows.Children.Add(stepList);
+        stepRows.Children.Add(RustyUi.Toolbar(ActionButton("Up", () => EditSteps(-1)), ActionButton("Down", () => EditSteps(1)),
+            ActionButton("Remove", () => EditSteps(0))));
+        var edit = Card(Stack(Beside(Heading("Processing order"), RustyUi.Toolbar(undoEdit, redoEdit)),
+            Beside(choices, ActionButton("Add step", () => EditSteps(null))), stepRows));
+        edit.VerticalAlignment = VerticalAlignment.Top;
+        return RecipePage(height => stepList.MaxHeight = Math.Clamp(height - 330, 175, 710),
+            RustyUi.Pair(draft, queue, 745, 1.12), RustyUi.Pair(edit, stepSettings, 705, 1.12));
     }
 
     partial void OnPreviewClosed() => validateLater.Stop();
@@ -164,7 +174,11 @@ public sealed partial class MainWindow
         {
             stepNotes[i].Text = Value(descriptions[i], "detail");
             if (stepList.Items[i] is ListViewItem row)
-                AutomationProperties.SetName(row, $"Step {i + 1}: {Value(descriptions[i], "label")}, {stepNotes[i].Text}");
+            {
+                string description = $"Step {i + 1}: {Value(descriptions[i], "label")}, {stepNotes[i].Text}";
+                AutomationProperties.SetName(row, description);
+                ToolTipService.SetToolTip(row, description);
+            }
         }
     }
 
@@ -181,17 +195,17 @@ public sealed partial class MainWindow
             stepNotes.Clear();
             foreach (var note in data.GetProperty("descriptions").EnumerateArray())
             {
-                var detail = Caption(Value(note, "detail"));
+                string title = Value(note, "label");
+                var detail = RustyUi.Cell(Value(note, "detail"), muted: true);
                 stepNotes.Add(detail);
-                var title = Label($"{stepNotes.Count:00}    {Value(note, "label")}");
-                var row = new ListViewItem
-                {
-                    Content = new StackPanel { Children = { title, detail } },
-                    HorizontalContentAlignment = HorizontalAlignment.Stretch
-                };
+                var row = RecipeRow(RustyUi.Cells(
+                    (RustyUi.Cell($"{stepNotes.Count:00}", numeric: true, muted: true), .45),
+                    (TwoLines(title, detail), 5)), title);
+                row.Tag = title;
                 EnableRowDrag(row, stepList, stepNotes.Count - 1);
                 stepList.Items.Add(row);
             }
+            stepRows.Visibility = ShowIf(stepNotes.Count > 0);
             if (stepNotes.Count > 0)
             {
                 stepList.SelectedIndex = Math.Clamp(selected, 0, stepNotes.Count - 1);
@@ -301,21 +315,22 @@ public sealed partial class MainWindow
     private void ShowStep()
     {
         if (loadingRecipe) return;
-        stepEditor.Children.Clear();
         int index = stepList.SelectedIndex;
         if (index < 0 || Steps(workflow)[index] is not JsonObject step)
         {
-            stepEditor.Children.Add(Heading("Build a workflow"));
-            stepEditor.Children.Add(Text("Add a step or choose a template from Library. Change their order to customize the result."));
+            stepSettings.Child = RustyUi.Empty("\uE943", "Choose a step",
+                "Add a step to configure it here, or open Library to start with a template.");
             return;
         }
-        stepEditor.Children.Add(Heading($"Step {index + 1} settings"));
+        var title = ((ListViewItem)stepList.Items[index]).Tag;
+        var stepEditor = Stack(Heading($"Step {index + 1}  ·  {title}"));
+        stepSettings.Child = Card(stepEditor);
         void Add(FrameworkElement element) => stepEditor.Children.Add(element);
         switch (Field(step, "step"))
         {
             case "resize":
-                Add(StepNumber(step, "width", "Maximum width (px)", 8192));
-                Add(StepNumber(step, "height", "Maximum height (px)", 8192));
+                Add(RustyUi.Pair(StepNumber(step, "width", "Maximum width (px)", 8192),
+                    StepNumber(step, "height", "Maximum height (px)", 8192), 355));
                 Add(Hint("Fit within both edges, keeping proportions without enlarging. Photo edits re-encode still images without embedded metadata."));
                 break;
             case "adjust":
@@ -342,7 +357,7 @@ public sealed partial class MainWindow
                 Add(pattern);
                 var field = new ComboBox { ItemsSource = tokens, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
                 AutomationProperties.SetName(field, "Rename field");
-                Add(Pair(field, Local("Append", () =>
+                Add(Beside(field, Local("Append", () =>
                 {
                     if (field.SelectedItem is not string token) return;
                     if (pattern.Text.EnumerateRunes().Count() + token.Length > 80) { Notify("Patterns can have up to 80 characters."); return; }
@@ -381,12 +396,20 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(savedFilter, "Filter saved recipes");
         savedFilter.TextChanged += (_, _) => ShowBook();
         libraryProblem.Visibility = Visibility.Collapsed;
-        var saved = Card(Stack(Pair(Heading("Saved here"), ActionButton("Reload", () => LoadLibrary(true))),
-            libraryProblem, savedFilter, savedHint, savedList, Toolbar(ActionButton("Open recipe", OpenSaved, true), ActionButton("Remove…", RemoveSaved)),
+        ToolTipService.SetToolTip(savedFilter, "Find a saved recipe (Ctrl+F)");
+        savedRows.Children.Add(savedHint);
+        savedRows.Children.Add(savedList);
+        savedRows.Children.Add(RustyUi.Toolbar(ActionButton("Open recipe", OpenSaved, true), ActionButton("Remove…", RemoveSaved)));
+        var saved = Card(Stack(Beside(Heading("Saved here"), ActionButton("Reload", () => LoadLibrary(true))),
+            libraryProblem, Beside(savedFilter, Local("Reset", () => savedFilter.Text = "")), savedEmpty, savedRows,
             ActionButton("Show library folder", ShowLibraryFolder)));
-        return RecipePage(Panes(Card(starters), saved), Card(Stack(Heading("Recipe files"),
+        var files = Card(Stack(Heading("Recipe files"),
             Hint("Share only the name, steps and settings. No inputs, destinations, invoice corrections or results are included."),
-            exportName, Toolbar(ActionButton("Import JSON", ImportRecipe), ActionButton("Export current JSON", ExportRecipe), ActionButton("Save a copy", BeginSaveCopy)))));
+            exportName, RustyUi.Toolbar(ActionButton("Import JSON", ImportRecipe), ActionButton("Export current JSON", ExportRecipe),
+                ActionButton("Save a copy", BeginSaveCopy))));
+        files.VerticalAlignment = VerticalAlignment.Top;
+        return RecipePage(height => savedList.MaxHeight = Math.Clamp(height - 400, 160, 620),
+            RustyUi.Pair(saved, files, 735, 1.25), starters);
     }
 
     private void BuildTemplates()
@@ -397,22 +420,24 @@ public sealed partial class MainWindow
             "Group copies by modified month, then create a register and ZIP."
         ];
         starters.Children.Clear();
-        starters.Children.Add(Heading("Start from a template"));
+        starters.Children.Add(Beside(Heading("Start from a template"), ActionButton("New blank recipe", () => ReplaceRecipe(blank, false))));
+        var cards = new List<FrameworkElement>();
         for (int i = 0; i < templates.Length; i++)
         {
             var item = templates[i];
-            starters.Children.Add(Stack(ActionButton(Value(item, "name"), () => ReplaceRecipe(item, false)), Hint(descriptions[i])));
+            cards.Add(Card(Stack(ActionButton(Value(item, "name"), () => ReplaceRecipe(item, false)), Hint(descriptions[i]))));
         }
-        starters.Children.Add(ActionButton("New blank recipe", () => ReplaceRecipe(blank, false)));
+        starters.Children.Add(RustyUi.Tiles(cards, 250, 3));
     }
 
     private Task LoadLibrary(bool reload) => RecipeTask("Reading your local library…", async () =>
     {
         try
         {
-            SetBook(await CallAsync(new { op = "library", reload = reload || libraryBlocked }));
+            var items = await CallAsync(new { op = "library", reload = reload || libraryBlocked });
             libraryProblem.Visibility = Visibility.Collapsed;
             libraryBlocked = false;
+            SetBook(items);
         }
         catch (PreviewException error)
         {
@@ -443,8 +468,9 @@ public sealed partial class MainWindow
         visibleBook = book.Where(item => Value(item, "name").Contains(savedFilter.Text, StringComparison.OrdinalIgnoreCase)).ToArray();
         foreach (var item in visibleBook)
         {
-            var steps = item.GetProperty("steps").EnumerateArray().Select(step => Value(step, "step"));
-            var row = RecipeRow(Value(item, "name"), string.Join(" → ", steps));
+            string name = Value(item, "name");
+            string steps = string.Join(" → ", item.GetProperty("steps").EnumerateArray().Select(step => Value(step, "step")));
+            var row = RecipeRow(TwoLines(name, RustyUi.Cell(steps, muted: true)), $"{name}. {steps}");
             row.DoubleTapped += async (_, _) => await GuardAsync(() => ReplaceRecipe(item, true));
             var menu = new MenuFlyout();
             menu.Items.Add(RecipeMenu("Open recipe", () => ReplaceRecipe(item, true)));
@@ -452,7 +478,13 @@ public sealed partial class MainWindow
             row.ContextFlyout = menu;
             savedList.Items.Add(row);
         }
-        savedHint.Text = libraryBlocked ? "Library changes disabled." : book.Length == 0 ? "Save a workflow in Builder to keep it here." : $"{visibleBook.Length} shown  ·  {book.Length} of 128 saved";
+        savedEmpty.Visibility = ShowIf(!libraryBlocked && visibleBook.Length == 0);
+        savedRows.Visibility = ShowIf(visibleBook.Length > 0);
+        if (savedEmpty.Visibility == Visibility.Visible)
+            savedEmpty.Child = book.Length == 0
+                ? RustyUi.Empty("\uE8F1", "No saved recipes", "Save a workflow in Builder to keep its steps and settings here.")
+                : RustyUi.Empty("\uE721", "No matching recipes", "Reset the filter to browse the library.");
+        savedHint.Text = $"{visibleBook.Length} shown  ·  {book.Length} of 128 saved";
         if (visibleBook.Length > 0) savedList.SelectedIndex = 0;
     }
 

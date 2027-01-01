@@ -11,9 +11,12 @@ public sealed partial class MainWindow
 {
     private readonly List<(ScrollViewer Body, StackPanel Status, ProgressBar Bar, TextBlock Stage, Button Cancel)> recipePages = [];
     private readonly List<string> inputs = [];
-    private readonly ListView inputList = new() { Height = 290 };
+    private readonly ListView inputList = new() { MaxHeight = 340 };
     private readonly TextBox inputFilter = new() { PlaceholderText = "Filter names and paths" };
     private readonly TextBlock inputCount = Text("");
+    private readonly Border inputEmpty = new();
+    private readonly StackPanel queueRows = new() { Spacing = 8 };
+    private readonly Border reorderInputs = new();
     private readonly TextBlock selectedFile = Text("");
     private readonly TextBlock recipeInfo = Text("");
     private readonly TextBlock fileLocation = Text("Choose a parent folder before creating copies.");
@@ -32,6 +35,7 @@ public sealed partial class MainWindow
     {
         var label = Caption(value);
         label.TextWrapping = TextWrapping.Wrap;
+        label.TextTrimming = TextTrimming.None;
         return label;
     }
 
@@ -42,51 +46,39 @@ public sealed partial class MainWindow
         return panel;
     }
 
-    private static StackPanel Toolbar(params FrameworkElement[] items)
+    private static Grid Beside(FrameworkElement left, FrameworkElement right)
     {
-        var panel = Stack(items);
-        panel.Orientation = Orientation.Horizontal;
-        return panel;
-    }
-
-    private static Grid Pair(FrameworkElement left, FrameworkElement right, bool equal = false)
-    {
-        var grid = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
+        var grid = new Grid { ColumnSpacing = 12 };
         grid.ColumnDefinitions.Add(new ColumnDefinition());
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = equal ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Grid.SetColumn(right, 1);
         grid.Children.Add(left);
         grid.Children.Add(right);
         return grid;
     }
 
-    private static Grid Panes(FrameworkElement left, FrameworkElement right)
+    private static Border TableHeader(FrameworkElement content)
     {
-        var grid = Pair(left, right, true);
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.SizeChanged += (_, e) =>
-        {
-            bool wide = e.NewSize.Width >= 750;
-            Grid.SetRow(right, wide ? 0 : 1);
-            Grid.SetColumn(right, wide ? 1 : 0);
-            Grid.SetColumnSpan(left, wide ? 1 : 2);
-            Grid.SetColumnSpan(right, wide ? 1 : 2);
-        };
-        return grid;
+        var header = RustyUi.Inset(content);
+        header.Padding = new(10, 6, 10, 6);
+        return header;
     }
 
-    private static ListViewItem RecipeRow(string title, string detail)
+    private static ListViewItem RecipeRow(FrameworkElement content, string description)
     {
         var item = new ListViewItem
         {
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Content = new StackPanel { Children = { Label(title), Caption(detail) } }
+            Style = StyleFor("ResultItem"), Padding = new(10, 5, 10, 5), Content = content
         };
-        AutomationProperties.SetName(item, $"{title}. {detail}");
-        ToolTipService.SetToolTip(item, $"{title}\n{detail}");
+        AutomationProperties.SetName(item, description);
+        ToolTipService.SetToolTip(item, description);
         return item;
     }
+
+    private static StackPanel TwoLines(string title, TextBlock detail) => new()
+    {
+        Spacing = 2, Children = { RustyUi.Cell(title), detail }
+    };
 
     private static string Value(JsonElement obj, string key) => obj.GetProperty(key).GetString() ?? "";
     private static string[] Strings(JsonElement array) => array.EnumerateArray().Select(item => item.GetString() ?? "").ToArray();
@@ -94,16 +86,27 @@ public sealed partial class MainWindow
         ?? throw new InvalidOperationException("This recipe could not be read.");
 
     private Button Local(string label, Action work) => ActionButton(label, () => { work(); return Task.CompletedTask; });
-    private Button PreviewButton() => ActionButton("Preview", PreviewRecipe, true);
-
-    private Grid RecipePage(params FrameworkElement[] items)
+    private Button PreviewButton()
     {
-        var scroll = new ScrollViewer { Content = Stack(items), HorizontalScrollMode = ScrollMode.Disabled };
+        var button = ActionButton("Preview", PreviewRecipe, true);
+        ToolTipService.SetToolTip(button, "Preview without writing (Ctrl+Enter)");
+        return button;
+    }
+
+    private Grid RecipePage(Action<double>? fit, params FrameworkElement[] items)
+    {
+        var content = Stack(items);
+        content.Spacing = 12;
+        content.Padding = new(0, 0, 6, 4);
+        var scroll = new ScrollViewer { Content = content, HorizontalScrollMode = ScrollMode.Disabled };
+        if (fit != null) scroll.SizeChanged += (_, args) => fit(args.NewSize.Height);
         var stage = Caption("");
         stage.VerticalAlignment = VerticalAlignment.Center;
+        stage.TextWrapping = TextWrapping.Wrap;
+        stage.MaxLines = 2;
         var bar = new ProgressBar { Minimum = 0, Maximum = 1 };
         var cancel = ActionButton("Cancel", CancelRecipeJob);
-        var status = Stack(Pair(stage, cancel), bar);
+        var status = Stack(Beside(stage, cancel), bar);
         status.Visibility = Visibility.Collapsed;
         recipePages.Add((scroll, status, bar, stage, cancel));
         var page = new Grid { RowSpacing = 8 };
@@ -220,6 +223,10 @@ public sealed partial class MainWindow
         initialized = true;
     });
 
+    private static Grid InputColumns(string index, string name, string folder, bool header = false) =>
+        RustyUi.Cells((RustyUi.Cell(index, numeric: true, muted: true), .45),
+            (RustyUi.Cell(name, muted: header), 2.3), (RustyUi.Cell(folder, muted: true), 2.8));
+
     private Grid FilesPage()
     {
         AutomationProperties.SetName(inputFilter, "Filter the input queue");
@@ -236,15 +243,26 @@ public sealed partial class MainWindow
             args.Handled = true;
             await GuardAsync(() => MoveFile(0));
         };
-        return RecipePage(
-            Card(Stack(Pair(recipeInfo, PreviewButton()), Hint("Preview performs all file processing in memory. Your originals are never modified."))),
-            Card(Stack(Pair(Heading("Input order"), Toolbar(ActionButton("Add files", PickFiles, true), ActionButton("Add folders", PickFolder))),
-                Hint("Choose or drop up to 256 local files, 128 MiB each and 2 GiB total. Folders add top-level files in name order."),
-                Hint("Still JPEG, PNG, BMP, WebP · PDF · TXT, CSV, MD, LOG · DOCX, PPTX, XLSX · ZIP. Import a recipe JSON file separately."),
-                Pair(inputFilter, Local("Reset", () => inputFilter.Text = "")), inputCount, inputList, selectedFile,
-                Toolbar(ActionButton("Up", () => MoveFile(-1)), ActionButton("Down", () => MoveFile(1)),
-                    ActionButton("Remove", () => MoveFile(0)), ActionButton("Clear queue", ClearFiles), ActionButton("Show in folder", RevealInput)))),
-            Card(Stack(Heading("Results location"), Pair(fileLocation, ActionButton("Choose parent", ChooseDestination)))));
+        ToolTipService.SetToolTip(inputFilter, "Filter names and paths (Ctrl+F)");
+        reorderInputs.Child = RustyUi.Toolbar(ActionButton("Up", () => MoveFile(-1)), ActionButton("Down", () => MoveFile(1)),
+            ActionButton("Clear queue", ClearFiles));
+        queueRows.Children.Add(TableHeader(InputColumns("#", "File", "Folder", true)));
+        queueRows.Children.Add(inputList);
+        queueRows.Children.Add(RustyUi.Toolbar(reorderInputs, ActionButton("Remove", () => MoveFile(0)), ActionButton("Show in folder", RevealInput)));
+        queueRows.Children.Add(RustyUi.Inset(selectedFile));
+        var queue = Card(Stack(Beside(Heading("Input order"), RustyUi.Toolbar(ActionButton("Add files", PickFiles, true),
+                ActionButton("Add folders", PickFolder))),
+            Beside(inputFilter, Local("Reset", () => inputFilter.Text = "")), inputCount, inputEmpty, queueRows));
+        queue.VerticalAlignment = VerticalAlignment.Top;
+        var options = Stack(
+            Card(Stack(Heading("Current recipe"), recipeInfo, Hint("Preview runs in memory. Originals are never modified."),
+                RustyUi.Toolbar(PreviewButton(), Local("Edit steps", () => GoTo(0))))),
+            Card(Stack(Heading("Results location"), fileLocation, ActionButton("Choose parent", ChooseDestination))),
+            RustyUi.Inset(Stack(Heading("Supported inputs"),
+                Hint("Up to 256 local files, 128 MiB each and 2 GiB total. Folders add top-level files in name order."),
+                Hint("Still JPEG, PNG, BMP, WebP · PDF · TXT, CSV, MD, LOG · DOCX, PPTX, XLSX · ZIP. Import a recipe JSON file separately."))));
+        return RecipePage(height => inputList.MaxHeight = Math.Clamp(height - 235, 185, 770),
+            RustyUi.Pair(queue, options, 765, 1.65));
     }
 
     private Task PickFiles() => RecipeTask("Choose input files…", async () =>
@@ -304,15 +322,21 @@ public sealed partial class MainWindow
         foreach (int i in shownInputs)
         {
             string path = inputs[i];
-            var row = RecipeRow($"{i + 1:000}    {Path.GetFileName(path)}", Path.GetDirectoryName(path) ?? "");
+            var row = RecipeRow(InputColumns($"{i + 1:000}", Path.GetFileName(path), Path.GetDirectoryName(path) ?? ""),
+                $"{i + 1:000}. {path}");
             InputMenu(row, path, i);
             inputList.Items.Add(row);
         }
         builderFiles.Text = inputs.Count == 0 ? "Drop files or folders here to queue them. No recipe will run."
             : $"{inputs.Count:N0} inputs  ·  Preview changes before writing.";
-        inputCount.Text = inputs.Count == 0 ? "Add files or a folder to begin."
-            : shownInputs.Length == 0 ? $"None of {inputs.Count:N0} inputs match. Reset the filter to see the full queue."
-            : $"{shownInputs.Length:N0} shown  ·  {inputs.Count:N0} total  ·  " +
+        inputEmpty.Visibility = ShowIf(shownInputs.Length == 0);
+        inputCount.Visibility = queueRows.Visibility = ShowIf(shownInputs.Length != 0);
+        reorderInputs.Visibility = ShowIf(inputFilter.Text.Length == 0);
+        if (shownInputs.Length == 0)
+            inputEmpty.Child = inputs.Count == 0
+                ? RustyUi.Empty("\uE8B7", "Drop files or folders here", "The queue sets processing order. Files are not processed until you preview.")
+                : RustyUi.Empty("\uE721", "No matching inputs", $"Reset the filter to see all {inputs.Count:N0} queued files.");
+        inputCount.Text = $"{shownInputs.Length:N0} shown  ·  {inputs.Count:N0} total  ·  " +
             (inputFilter.Text.Length == 0 ? "Drag rows to change processing order" : "Clear the filter before reordering or clearing the queue");
         if (shownInputs.Length > 0)
         {
@@ -363,7 +387,13 @@ public sealed partial class MainWindow
 
     private void UpdateDestination()
     {
-        if (destination.Length == 0) return;
+        if (destination.Length == 0)
+        {
+            fileLocation.Text = reviewLocation.Text = CurrentReview
+                ? $"New folder: {Value(plan, "folder")}  ·  Choose a parent folder before creating copies."
+                : "Choose a parent folder before creating copies.";
+            return;
+        }
         fileLocation.Text = reviewLocation.Text = CurrentReview
             ? $"New folder: {Path.Combine(destination, Value(plan, "folder"))}"
             : $"Parent: {destination}";
@@ -399,13 +429,26 @@ public sealed partial class MainWindow
     private Grid RecipeGuide()
     {
         static Border Section(string title, string detail) => Card(Stack(Heading(title), Text(detail)));
-        return RecipePage(
+        var sections = RustyUi.Tiles(new[]
+        {
             Section("Build and preview", "Try a Library template or start a new recipe. Add up to 16 steps. Drag rows or use Up and Down to reorder them. File steps come before CSV, ZIP and the optional app handoff. Preview processes the current queue in memory without writing files."),
             Section("Local inputs", "Drop files or folders to add their top-level files. Recipes checks each item before updating your queue. Use up to 256 local files, 128 MiB each and 2 GiB in total. Clear the filter to reorder files. The {index} rename field follows queue order, starting at 001."),
             Section("Prepare photos", "Resize preserves proportions without enlarging. Repeat Adjust image to combine rotations, mirroring or grayscale. Convert image sets the final encoding. Image edits remove embedded metadata. Review shows before and after sizes. Use Photos for Relay to also create an unencrypted ZIP."),
             Section("Review invoices", "Extract before resizing. Text files are read locally. Windows OCR reads pictures and up to 24 unlocked PDF pages with an installed recognition language. Check guesses in Review. Apply corrections to update the proposed names and CSV. Use extracted to return to the original guesses; raw .text.txt files are never edited."),
             Section("Create new copies", "Choose an existing parent, then check the numbered result folder and each proposed file before confirming. Originals are not changed. If an input changes after preview it is skipped. CSV and ZIP use successful copies only. Stop with Esc; any completed files remain."),
-            Section("Recover and share", "Results keeps the last ten reports in this session. Retry opens a fresh preview, not another write. For a missing CSV or ZIP, check free space and create a fresh set from Review. Open with Rusty queues only reviewed files in a trusted app. Sending still needs approval in Relay."),
-            Section("Keyboard", "Ctrl+N  New recipe     Ctrl+S / Ctrl+Shift+S  Save / save a copy\nCtrl+I / Ctrl+E  Import / export recipe JSON     Ctrl+Z / Ctrl+Y  Undo / redo in Builder\nCtrl+O / Ctrl+Shift+O  Files / folders     Ctrl+D  Choose parent     Ctrl+Enter  Preview\nCtrl+F  Filter     Ctrl+B  Toggle sidebar     Ctrl+Alt+J  Worksets"));
+            Section("Recover and share", "Results keeps the last ten reports in this session. Retry opens a fresh preview, not another write. For a missing CSV or ZIP, check free space and create a fresh set from Review. Open with Rusty queues only reviewed files in a trusted app. Sending still needs approval in Relay.")
+        }, 345, 2);
+        static Grid Shortcut(string action, string keys) => Beside(Hint(action), RustyUi.Badge(keys));
+        var shortcuts = RustyUi.Tiles(new[]
+        {
+            Shortcut("New recipe", "Ctrl+N"), Shortcut("Save / save a copy", "Ctrl+S / Ctrl+Shift+S"),
+            Shortcut("Import / export JSON", "Ctrl+I / Ctrl+E"), Shortcut("Undo / redo in Builder", "Ctrl+Z / Ctrl+Y"),
+            Shortcut("Add files / folders", "Ctrl+O / Ctrl+Shift+O"), Shortcut("Choose parent", "Ctrl+D"),
+            Shortcut("Reorder a step or input", "Ctrl+Up / Ctrl+Down"), Shortcut("Remove a step or input", "Delete"),
+            Shortcut("Preview", "Ctrl+Enter"), Shortcut("Filter", "Ctrl+F"),
+            Shortcut("Reload Library or preview", "F5"), Shortcut("Cancel a running task", "Esc"),
+            Shortcut("Toggle sidebar", "Ctrl+B"), Shortcut("Worksets", "Ctrl+Alt+J")
+        }, 320, 2);
+        return RecipePage(null, sections, Card(Stack(Heading("Keyboard shortcuts"), shortcuts)));
     }
 }

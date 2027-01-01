@@ -9,13 +9,20 @@ public sealed partial class MainWindow
 {
     private readonly List<JsonElement> reports = [];
     private readonly ComboBox history = new() { Header = "Runs in this session", HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly TextBlock reportHint = Text("Create copies from Review to see saved files, skipped inputs and errors here.");
-    private readonly StackPanel resultBody = new() { Visibility = Visibility.Collapsed, Spacing = 10 };
+    private readonly Border reportEmpty = new();
+    private readonly StackPanel resultBody = new() { Visibility = Visibility.Collapsed, Spacing = 12 };
     private readonly CheckBox problemsOnly = new() { Content = "Needs attention" };
-    private readonly ListView outcomes = new() { Height = 220 };
+    private readonly ListView outcomes = new() { MaxHeight = 260 };
+    private readonly StackPanel outcomeRows = new() { Spacing = 8 };
+    private readonly Border outcomeEmpty = new();
+    private readonly Border retryActions = new();
+    private readonly Border selectCopy = new(), selectText = new();
     private readonly TextBlock outcomeDetail = Text("");
     private readonly TextBlock reportInfo = Text("");
-    private readonly ListView savedFiles = new() { Height = 220, SelectionMode = ListViewSelectionMode.Extended };
+    private readonly ListView savedFiles = new() { MaxHeight = 260, SelectionMode = ListViewSelectionMode.Extended };
+    private readonly Border outputsPane = new() { VerticalAlignment = VerticalAlignment.Top };
+    private readonly Border outputsEmpty = new();
+    private readonly Border handoffPane = new();
     private readonly TextBlock savedPath = Text("");
     private readonly ComboBox handoffTool = new() { Header = "Open in", HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly ComboBox handoffScope = new()
@@ -24,7 +31,10 @@ public sealed partial class MainWindow
         Items = { "Selected saved files", "All copies", "Copies, text and CSV" }, SelectedIndex = 0
     };
     private readonly StackPanel handoffReview = new() { Visibility = Visibility.Collapsed, Spacing = 8 };
-    private readonly CheckBox checkedHandoff = new() { Content = "I trust this executable and reviewed the selected files." };
+    private readonly CheckBox checkedHandoff = new()
+    {
+        Content = new TextBlock { Text = "I trust this executable and reviewed the selected files.", TextWrapping = TextWrapping.Wrap }
+    };
     private readonly TextBlock handoffPaths = Text("");
     private readonly TextBlock programPath = Text("");
     private JsonElement activeReport;
@@ -32,10 +42,17 @@ public sealed partial class MainWindow
     private ulong handoffToken;
     private string handoffSummary = "";
 
+    private static Grid OutcomeColumns(string status, FrameworkElement file, bool header = false) =>
+        RustyUi.Cells((RustyUi.Cell(status, muted: header), 1), (file, 2.8));
+
+    private static Grid OutputColumns(string file, string bytes, bool header = false) =>
+        RustyUi.Cells((RustyUi.Cell(file, muted: header), 2.5), (RustyUi.Cell(bytes, numeric: true, muted: header), 1));
+
     private Grid ResultsPage()
     {
         AutomationProperties.SetName(outcomes, "Outcomes by input file");
         AutomationProperties.SetName(savedFiles, "Files from successful copies and aggregates");
+        AutomationProperties.SetName(checkedHandoff, "I trust this executable and reviewed the selected files.");
         history.SelectionChanged += (_, _) =>
         {
             if (history.SelectedIndex >= 0) ShowReport(reports[history.SelectedIndex]);
@@ -53,23 +70,37 @@ public sealed partial class MainWindow
         handoffScope.SelectionChanged += (_, _) => ClearHandoff();
         handoffTool.SelectionChanged += (_, _) => ClearHandoff();
         handoffReview.Children.Add(Heading("Check the application and file list"));
-        handoffReview.Children.Add(programPath);
-        handoffReview.Children.Add(new ScrollViewer { MaxHeight = 215, Content = handoffPaths });
+        handoffReview.Children.Add(RustyUi.Inset(Stack(programPath, new ScrollViewer { MaxHeight = 215, Content = handoffPaths })));
         handoffReview.Children.Add(checkedHandoff);
-        handoffReview.Children.Add(Toolbar(ActionButton("Open and queue…", LaunchHandoff, true), Local("Cancel", ClearHandoff)));
-        var files = Card(Stack(Heading("Saved outputs"), Hint("Use Ctrl or Shift to select multiple outputs."), savedFiles, savedPath,
-            Toolbar(ActionButton("Show in folder", RevealSaved), ActionButton("Copy paths", CopySavedPaths)),
-            ActionButton("Use copies as inputs…", QueueCopies)));
-        var rows = Card(Stack(Pair(Heading("Inputs"), problemsOnly), outcomes, outcomeDetail,
-            Toolbar(ActionButton("Retry selected…", RetrySelected), ActionButton("Retry problems…", Retry)),
-            Toolbar(Local("Select copy", () => SelectOutput(0)), Local("Select text", () => SelectOutput(1)))));
-        resultBody.Children.Add(Card(Stack(Pair(history, ActionButton("Open folder", OpenResults)), reportInfo,
-            ActionButton("Copy run details", () => CopyRecipeText(reportInfo.Text)))));
-        resultBody.Children.Add(Panes(rows, files));
-        resultBody.Children.Add(Card(Stack(Heading("Open with Rusty"), Pair(handoffTool, handoffScope, true),
+        handoffReview.Children.Add(RustyUi.Toolbar(ActionButton("Open and queue…", LaunchHandoff, true), Local("Cancel", ClearHandoff)));
+        reportEmpty.Child = RustyUi.Empty("\uE73E", "No runs this session",
+            "Create copies from Review to see saved files, skipped inputs and errors here.");
+        outputsEmpty.Child = RustyUi.Empty("\uE8B7", "No complete outputs", "Review the input outcomes for issues or retry unfinished files.");
+        outputsPane.Child = Card(Stack(Heading("Saved outputs"), Hint("Use Ctrl or Shift to select multiple outputs."),
+            TableHeader(OutputColumns("File", "Bytes", true)), savedFiles, RustyUi.Inset(savedPath),
+            RustyUi.Toolbar(ActionButton("Show in folder", RevealSaved), ActionButton("Copy paths", CopySavedPaths),
+                ActionButton("Use copies as inputs…", QueueCopies))));
+        outcomeEmpty.Child = RustyUi.Empty("\uE73E", "No inputs need attention", "Clear the filter to see all input outcomes.");
+        outcomeRows.Children.Add(TableHeader(OutcomeColumns("Status", RustyUi.Cell("Input / result", muted: true), true)));
+        outcomeRows.Children.Add(outcomes);
+        outcomeRows.Children.Add(RustyUi.Inset(outcomeDetail));
+        retryActions.Child = RustyUi.Toolbar(ActionButton("Retry selected…", RetrySelected), ActionButton("Retry problems…", Retry));
+        selectCopy.Child = Local("Select copy", () => SelectOutput(0));
+        selectText.Child = Local("Select text", () => SelectOutput(1));
+        outcomeRows.Children.Add(RustyUi.Toolbar(retryActions, selectCopy, selectText));
+        var rows = Card(Stack(Beside(Heading("Inputs"), problemsOnly), outcomeEmpty, outcomeRows));
+        rows.VerticalAlignment = VerticalAlignment.Top;
+        var actions = RustyUi.Toolbar(ActionButton("Open folder", OpenResults), ActionButton("Copy run details", () => CopyRecipeText(reportInfo.Text)));
+        actions.VerticalAlignment = VerticalAlignment.Bottom;
+        resultBody.Children.Add(Card(Stack(RustyUi.Pair(history, actions, 640, 1.15), reportInfo,
+            Hint("The last ten reports are kept in this session. Retry opens a fresh preview."))));
+        resultBody.Children.Add(RustyUi.Pair(rows, Stack(outputsPane, outputsEmpty), 765));
+        handoffPane.Child = Card(Stack(Heading("Open with Rusty"), RustyUi.Pair(handoffTool, handoffScope, 470),
             Hint("This only queues files in another app. Close any running copy first. Transfers require separate approval in Relay."),
-            ActionButton("Review handoff", PrepareHandoff), handoffReview)));
-        return RecipePage(Pair(reportHint, Local("Go to review", () => GoTo(2))), resultBody);
+            ActionButton("Review handoff", PrepareHandoff), handoffReview));
+        resultBody.Children.Add(handoffPane);
+        return RecipePage(height => outcomes.MaxHeight = savedFiles.MaxHeight = Math.Clamp(height - 395, 185, 600),
+            reportEmpty, Local("Go to review", () => GoTo(2)), resultBody);
     }
 
     private void AddReport(JsonElement data)
@@ -80,7 +111,7 @@ public sealed partial class MainWindow
         history.ItemsSource = reports.Select(report =>
             $"Run {report.GetProperty("id").GetUInt64()}  ·  {Value(report.GetProperty("recipe"), "name")}").ToArray();
         history.SelectedIndex = 0;
-        reportHint.Text = "Up to ten run reports are kept in this session. Retry opens a fresh preview.";
+        reportEmpty.Visibility = Visibility.Collapsed;
         resultBody.Visibility = Visibility.Visible;
     }
 
@@ -100,13 +131,17 @@ public sealed partial class MainWindow
         if (report.GetProperty("errors").GetArrayLength() > 0 || report.GetProperty("cancelled").GetBoolean())
             reportInfo.Text += "\nFor a missing CSV or ZIP, check space and permissions, then create a fresh set from Review.";
         problemsOnly.IsChecked = false;
+        retryActions.Visibility = ShowIf(retry > 0);
         FilterOutcomes();
         savedFiles.Items.Clear();
         outputFiles = report.GetProperty("files").EnumerateArray().ToArray();
+        outputsPane.Visibility = handoffPane.Visibility = ShowIf(outputFiles.Length > 0);
+        outputsEmpty.Visibility = ShowIf(outputFiles.Length == 0);
         foreach (var file in outputFiles)
         {
             string path = Value(file, "path");
-            var row = RecipeRow(Path.GetRelativePath(Value(report, "root"), path), $"{file.GetProperty("bytes").GetUInt64():N0} bytes");
+            string bytes = $"{file.GetProperty("bytes").GetUInt64():N0}";
+            var row = RecipeRow(OutputColumns(Path.GetRelativePath(Value(report, "root"), path), bytes), $"{path}. {bytes} bytes");
             int index = file.GetProperty("index").GetInt32();
             var menu = new MenuFlyout();
             menu.Items.Add(RecipeMenu("Show in folder", () => RevealSaved(index)));
@@ -133,8 +168,10 @@ public sealed partial class MainWindow
             string source = Value(item, "source");
             string? error = item.GetProperty("error").GetString();
             var files = Strings(item.GetProperty("files"));
-            var row = RecipeRow($"{Value(item, "status")}  ·  {Path.GetFileName(source)}",
-                error ?? (files.Length > 0 ? Path.GetFileName(files[0]) : item.GetProperty("retry").GetBoolean() ? "Not completed" : "Excluded in Review"));
+            string status = Value(item, "status");
+            string result = error ?? (files.Length > 0 ? Path.GetFileName(files[0]) : item.GetProperty("retry").GetBoolean() ? "Not completed" : "Excluded in Review");
+            var fileLabel = TwoLines(Path.GetFileName(source), RustyUi.Cell(result, muted: true));
+            var row = RecipeRow(OutcomeColumns(status, fileLabel), $"{status}. {source}. {result}");
             var menu = new MenuFlyout();
             menu.Items.Add(RecipeMenu("Copy input path", () => CopyRecipeText(source)));
             if (error != null) menu.Items.Add(RecipeMenu("Copy error", () => CopyRecipeText(error)));
@@ -151,17 +188,22 @@ public sealed partial class MainWindow
             row.ContextFlyout = menu;
             outcomes.Items.Add(row);
         }
+        outcomeRows.Visibility = ShowIf(visibleOutcomes.Length > 0);
+        outcomeEmpty.Visibility = ShowIf(visibleOutcomes.Length == 0);
         if (visibleOutcomes.Length > 0) outcomes.SelectedIndex = 0;
-        else outcomeDetail.Text = "No files need attention.";
     }
 
     private void DescribeOutcome()
     {
+        selectCopy.Visibility = selectText.Visibility = Visibility.Collapsed;
         if (outcomes.SelectedIndex < 0) return;
         var row = visibleOutcomes[outcomes.SelectedIndex];
         outcomeDetail.Text = $"{Value(row, "status")}: {Value(row, "source")}";
         if (row.GetProperty("error").GetString() is string issue) outcomeDetail.Text += "\n" + issue;
-        foreach (string output in Strings(row.GetProperty("files"))) outcomeDetail.Text += $"\nSaved: {output}";
+        string[] files = Strings(row.GetProperty("files"));
+        selectCopy.Visibility = ShowIf(files.Length > 0);
+        selectText.Visibility = ShowIf(files.Length > 1);
+        foreach (string output in files) outcomeDetail.Text += $"\nSaved: {output}";
     }
 
     private void SelectOutput(int side)
