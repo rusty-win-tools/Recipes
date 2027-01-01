@@ -24,6 +24,12 @@ impl Tool {
         if let Some(local) = env::var_os("LOCALAPPDATA") {
             let local = PathBuf::from(local);
             candidates.push(local.join("Rusty Apps").join(app).join(&exe));
+            candidates.push(
+                local
+                    .join(r"Rusty\Hub.WinUI\Rusty\apps")
+                    .join(app)
+                    .join(&exe),
+            );
             candidates.push(local.join(r"Rusty\apps").join(app).join(&exe));
         }
         let current = env::current_exe()?;

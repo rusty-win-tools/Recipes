@@ -11,10 +11,13 @@ namespace RustyPreview;
 
 public sealed partial class MainWindow
 {
-    private readonly TextBlock reviewHint = Text("Run a preview to inspect proposed changes before creating copies.");
-    private readonly StackPanel reviewBody = new() { Visibility = Visibility.Collapsed, Spacing = 10 };
+    private readonly Border reviewStart = new();
+    private readonly Border reviewStale = new() { Visibility = Visibility.Collapsed };
+    private readonly StackPanel reviewBody = new() { Visibility = Visibility.Collapsed, Spacing = 12 };
+    private readonly StackPanel reviewSummary = new() { Visibility = Visibility.Collapsed, Spacing = 8 };
     private readonly TextBlock reviewStats = Text("");
-    private readonly ListView reviewedItems = new() { Height = 310 };
+    private readonly ListView reviewedItems = new() { MaxHeight = 310 };
+    private readonly TextBlock reviewCount = Text("");
     private readonly TextBox reviewSearch = new() { PlaceholderText = "Find input or proposed name" };
     private readonly ComboBox reviewFilter = new() { Items = { "All files", "Errors", "Included", "Excluded" }, SelectedIndex = 0 };
     private readonly TextBlock reviewItem = Text("");
@@ -45,6 +48,10 @@ public sealed partial class MainWindow
     private bool CurrentReview => revision != 0 && workflow.ToJsonString() == previewSource && inputs.SequenceEqual(previewPaths);
     private int SelectedInput => reviewedItems.SelectedIndex < 0 ? -1 : filteredRows[reviewedItems.SelectedIndex].GetProperty("index").GetInt32();
 
+    private static Grid ReviewColumns(FrameworkElement names, string original, string proposed, bool header = false) =>
+        RustyUi.Cells((names, 2.55), (RustyUi.Cell(original, numeric: true, muted: header), 1.1),
+            (RustyUi.Cell(proposed, numeric: true, muted: header), 1.1));
+
     private Grid ReviewPage()
     {
         AutomationProperties.SetName(reviewedItems, "Proposed input and output names");
@@ -56,16 +63,16 @@ public sealed partial class MainWindow
         reviewFilter.SelectionChanged += (_, _) => FilterReview(SelectedInput);
         reviewSearch.TextChanged += (_, _) => FilterReview(SelectedInput);
         include.Click += async (_, _) => await GuardAsync(() => SetIncluded(SelectedInput, include.IsChecked == true));
-        photoPanel.Children.Add(Pair(Stack(Label("Before"), before, beforeSize), Stack(Label("After"), after, afterSize), true));
+        photoPanel.Children.Add(RustyUi.Pair(RustyUi.Inset(Stack(Label("Before"), before, beforeSize)),
+            RustyUi.Inset(Stack(Label("After"), after, afterSize)), 305));
         foreach (var field in new[] { date, vendor, number, total })
             field.TextChanged += (_, _) => CheckFields();
         invoice.Children.Add(Heading("Check invoice fields"));
         invoice.Children.Add(Hint("Corrections update names, grouping and CSV, not the extracted text. Use up to 96 characters per field."));
-        invoice.Children.Add(Pair(date, total, true));
-        invoice.Children.Add(vendor);
-        invoice.Children.Add(number);
+        invoice.Children.Add(RustyUi.Pair(date, total, 335));
+        invoice.Children.Add(RustyUi.Pair(vendor, number, 375));
         invoice.Children.Add(correctionHint);
-        invoice.Children.Add(Toolbar(ActionButton("Apply fields", SaveFields), Local("Reset", () => SetFields(currentReading)),
+        invoice.Children.Add(RustyUi.Toolbar(ActionButton("Apply fields", SaveFields), Local("Reset", () => SetFields(currentReading)),
             Local("Use extracted", RestoreExtracted)));
         invoice.Children.Add(new Expander
         {
@@ -74,31 +81,52 @@ public sealed partial class MainWindow
                 new ScrollViewer { MaxHeight = 230, Content = rawText })
         });
         csvText.FontFamily = new FontFamily("Consolas");
+        csvText.TextWrapping = TextWrapping.NoWrap;
+        csvScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+        csvScroll.HorizontalScrollMode = ScrollMode.Enabled;
         csvScroll.Content = csvText;
-        csvActions.Children.Add(Toolbar(ActionButton("Preview CSV", ShowCsv), ActionButton("Copy CSV", CopyCsv),
+        csvActions.Children.Add(RustyUi.Toolbar(ActionButton("Preview CSV", ShowCsv), ActionButton("Copy CSV", CopyCsv),
             Local("Hide CSV", () => csvScroll.Visibility = Visibility.Collapsed)));
         csvActions.Children.Add(csvScroll);
-        var left = Card(Stack(Pair(Heading("Proposed names"), reviewFilter), reviewSearch, reviewedItems,
-            Toolbar(ActionButton("Include ready", () => SetIncluded(null, true)), ActionButton("Exclude all", () => SetIncluded(null, false)))));
-        var right = Card(Stack(Heading("Selected input"), reviewItem, include, photoPanel, invoice));
-        reviewBody.Children.Add(Card(Stack(reviewStats, csvActions)));
-        reviewBody.Children.Add(Panes(left, right));
-        reviewBody.Children.Add(Card(Pair(Hint("Check the numbered folder name before confirming. Changed sources will be skipped."),
+        reviewStart.Child = RustyUi.Empty("\uE890", "Preview before creating copies",
+            "Add files and preview the recipe to compare names and sizes, exclude inputs and correct extracted fields. No files will be written.");
+        reviewStale.Child = RustyUi.Empty("\uE777", "Preview is out of date",
+            "Your steps or input order changed. Run a fresh preview to review the new copies.");
+        reviewSummary.Children.Add(reviewStats);
+        reviewSummary.Children.Add(csvActions);
+        var actions = RustyUi.Toolbar(Local("Edit steps", () => GoTo(0)), Local("Files", () => GoTo(1)),
+            ActionButton("Choose parent", ChooseDestination), PreviewButton());
+        var summary = Card(Stack(RustyUi.Pair(reviewLocation, actions, 760), reviewSummary));
+        var reset = Local("Reset", () =>
+        {
+            if (!ReadyToReview()) return;
+            reviewSearch.Text = "";
+            reviewFilter.SelectedIndex = 0;
+        });
+        var left = Card(Stack(Beside(Heading("Proposed names"), reviewFilter), Beside(reviewSearch, reset), reviewCount,
+            TableHeader(ReviewColumns(RustyUi.Cell("Input / proposed copy", muted: true), "Before (B)", "After (B)", true)),
+            reviewedItems, RustyUi.Toolbar(ActionButton("Include ready", () => SetIncluded(null, true)),
+                ActionButton("Exclude all", () => SetIncluded(null, false)))));
+        var right = Card(Stack(Heading("Selected input"), RustyUi.Inset(reviewItem), include, photoPanel, invoice));
+        left.VerticalAlignment = right.VerticalAlignment = VerticalAlignment.Top;
+        reviewBody.Children.Add(RustyUi.Pair(left, right, 820, 1.36));
+        reviewBody.Children.Add(Card(Beside(Hint("Check the numbered folder name before confirming. Changed sources will be skipped."),
             ActionButton("Create copies…", CreateCopies, true))));
-        return RecipePage(Card(Stack(Pair(Heading("Dry run"), Toolbar(Local("Edit workflow", () => GoTo(0)),
-            Local("Files", () => GoTo(1)), PreviewButton())), reviewHint,
-            Pair(reviewLocation, ActionButton("Choose parent", ChooseDestination)))), reviewBody);
+        return RecipePage(height =>
+        {
+            reviewedItems.MaxHeight = Math.Clamp(height - 340, 220, 740);
+            before.Height = after.Height = Math.Clamp(height * .23, 120, 240);
+        }, reviewStart, reviewStale, summary, reviewBody);
     }
 
     private void RefreshReviewState()
     {
         bool current = CurrentReview;
-        reviewBody.Visibility = ShowIf(current);
+        reviewBody.Visibility = reviewSummary.Visibility = ShowIf(current);
         resumePreview.Visibility = ShowIf(current);
+        reviewStart.Visibility = ShowIf(!current && revision == 0);
+        reviewStale.Visibility = ShowIf(!current && revision != 0);
         UpdateDestination();
-        reviewHint.Text = current ? "Check file names, sizes and extracted fields before creating new copies."
-            : revision == 0 ? "Run a preview to inspect proposed changes before creating copies."
-            : "Your steps or input order changed. Run a fresh preview before creating copies.";
     }
 
     private void ClearReview()
@@ -133,7 +161,7 @@ public sealed partial class MainWindow
         plan = data;
         revision = data.GetProperty("revision").GetUInt64();
         previewRows = data.GetProperty("rows").EnumerateArray().ToArray();
-        reviewStats.Text = $"{Value(data, "folder")}\n{DescribePlan(data)}";
+        reviewStats.Text = DescribePlan(data);
         if (data.GetProperty("problem").GetString() is string issue) reviewStats.Text += "\n" + issue;
         csvActions.Visibility = ShowIf(data.GetProperty("csv").ValueKind == JsonValueKind.String);
         csvScroll.Visibility = Visibility.Collapsed;
@@ -161,6 +189,7 @@ public sealed partial class MainWindow
                 _ => true
             };
         }).ToArray();
+        reviewCount.Text = $"{filteredRows.Length:N0} of {previewRows.Length:N0} inputs shown  ·  Bulk actions apply to the whole queue";
         foreach (var item in filteredRows)
         {
             string original = Value(item, "source");
@@ -169,7 +198,12 @@ public sealed partial class MainWindow
             string? problem = item.GetProperty("error").GetString();
             string detail = problem != null ? $"Skipped  ·  {problem}"
                 : item.GetProperty("include").GetBoolean() ? Value(item, "copy") : "Excluded";
-            var row = RecipeRow(title, detail);
+            string originalSize = problem == null ? $"{item.GetProperty("before").GetUInt64():N0}" : "—";
+            string proposedSize = problem == null ? $"{item.GetProperty("after").GetUInt64():N0}" : "—";
+            var names = TwoLines(title, RustyUi.Cell(detail, muted: true));
+            var labels = new Grid { Children = { names } };
+            var row = RecipeRow(ReviewColumns(labels, originalSize, proposedSize),
+                problem == null ? $"{original}. {detail}. {originalSize} to {proposedSize} bytes." : $"{original}. {detail}");
             var menu = new MenuFlyout();
             menu.Items.Add(RecipeMenu("Copy source path", () => CopyRecipeText(original)));
             menu.Items.Add(RecipeMenu("Show original", () => RevealInput(original)));
@@ -179,7 +213,7 @@ public sealed partial class MainWindow
                 bool included = item.GetProperty("include").GetBoolean();
                 menu.Items.Add(RecipeMenu("Copy proposed name", () => CopyRecipeText(Value(item, "copy"))));
                 menu.Items.Add(RecipeMenu(included ? "Exclude copy" : "Include copy", () => SetIncluded(index, !included)));
-                var box = new CheckBox { IsChecked = included, MinWidth = 30 };
+                var box = new CheckBox { IsChecked = included, MinWidth = 30, Width = 30, HorizontalAlignment = HorizontalAlignment.Left };
                 AutomationProperties.SetName(box, $"Include {title}");
                 box.Click += async (_, _) =>
                 {
@@ -187,7 +221,8 @@ public sealed partial class MainWindow
                     await GuardAsync(() => SetIncluded(index, box.IsChecked == true));
                     box.IsChecked = included;
                 };
-                row.Content = Row(box, Stack(Label(title), Caption(detail)), Caption(""));
+                names.Margin = new(32, 0, 0, 0);
+                labels.Children.Add(box);
             }
             row.ContextFlyout = menu;
             reviewedItems.Items.Add(row);
@@ -197,7 +232,7 @@ public sealed partial class MainWindow
             reviewedItems.SelectedIndex = Math.Max(0, Array.FindIndex(filteredRows, item => item.GetProperty("index").GetInt32() == selected));
             reviewedItems.ScrollIntoView(reviewedItems.SelectedItem);
         }
-        else reviewItem.Text = "No inputs match this filter.";
+        else reviewItem.Text = "No inputs match. Reset the filters to see every proposed change.";
     }
 
     private void ResetInspector()
@@ -358,13 +393,20 @@ public sealed partial class MainWindow
     {
         if (hostDialog || hostClosing) return false;
         var files = review.GetProperty("files");
-        var list = new ListView { Height = 190, SelectionMode = ListViewSelectionMode.None };
+        var list = new ListView { MaxHeight = 225, SelectionMode = ListViewSelectionMode.None };
         AutomationProperties.SetName(list, "Planned output files in the new folder");
         foreach (var file in files.EnumerateArray())
         {
-            var text = $"{Value(file, "kind")}: {Value(file, "path")}";
-            if (file.GetProperty("source").GetString() is string source) text += $"\nFrom: {source}";
-            list.Items.Add(Text(text));
+            string kind = Value(file, "kind");
+            string path = Value(file, "path");
+            var details = Stack(Text(path));
+            string description = $"{kind}: {path}";
+            if (file.GetProperty("source").GetString() is string source)
+            {
+                details.Children.Add(Hint($"From: {source}"));
+                description += $"\nFrom: {source}";
+            }
+            list.Items.Add(RecipeRow(Stack(RustyUi.Badge(kind), details), description));
         }
         var dialog = new ContentDialog
         {
